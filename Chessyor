@@ -1,0 +1,400 @@
+
+// ==UserScript==
+// @name         YorChess Assistant
+// @namespace    https://yorchess.local/
+// @version      0.2.0
+// @description  Independent chess study panel for Chess.com
+// @match        https://www.chess.com/*
+// @run-at       document-idle
+// @grant        none
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  if (window.__yorChessAssistantLoaded) return;
+  window.__yorChessAssistantLoaded = true;
+
+  const STORAGE_KEY = 'yorchess-assistant-v1';
+
+  const PIECES = {
+    K:'♔', Q:'♕', R:'♖', B:'♗', N:'♘', P:'♙',
+    k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟'
+  };
+
+  const START_FEN =
+    'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+  const style = document.createElement('style');
+
+  style.textContent = `
+    #yorchess-root {
+      position:fixed; right:18px; bottom:18px;
+      z-index:2147483646;
+      font:14px/1.4 system-ui,sans-serif;
+      color:#e8edf5;
+    }
+    #yorchess-root * { box-sizing:border-box; }
+    #yorchess-panel {
+      width:min(360px,calc(100vw - 28px));
+      background:#151a22;
+      border:1px solid #394353;
+      border-radius:14px;
+      box-shadow:0 12px 40px #0008;
+      overflow:hidden;
+    }
+    #yorchess-head {
+      display:flex; align-items:center;
+      justify-content:space-between;
+      padding:11px 13px;
+      background:#202734;
+      cursor:move; user-select:none;
+    }
+    #yorchess-brand { font-weight:750; }
+    #yorchess-sub { color:#9eacbf; font-size:11px; }
+    .yc-iconbtn {
+      border:0; color:#e8edf5;
+      background:#354153; border-radius:8px;
+      padding:5px 9px; cursor:pointer;
+    }
+    #yorchess-body { padding:12px; display:grid; gap:10px; }
+    #yorchess-warning {
+      background:#332b1d; color:#f2d69b;
+      border:1px solid #68532e;
+      padding:8px 9px; border-radius:8px; font-size:11px;
+    }
+    .yc-label {
+      display:block; color:#b9c5d5;
+      font-size:12px; margin:0 0 5px;
+    }
+    .yc-input {
+      width:100%; background:#0f131a;
+      color:#e8edf5; border:1px solid #394353;
+      border-radius:8px; padding:8px;
+      font:12px/1.4 monospace;
+    }
+    #yc-fen { min-height:54px; resize:vertical; }
+    #yc-pgn { min-height:72px; resize:vertical; }
+    .yc-actions { display:flex; flex-wrap:wrap; gap:7px; }
+    .yc-btn {
+      border:1px solid #46546a;
+      background:#293445; color:#edf3fb;
+      border-radius:8px; padding:7px 10px;
+      cursor:pointer; font-weight:600;
+    }
+    #yc-board {
+      width:100%; max-width:320px;
+      aspect-ratio:1; display:grid;
+      grid-template-columns:repeat(8,1fr);
+      border:2px solid #64748b; margin:0 auto;
+    }
+    .yc-square {
+      display:flex; align-items:center;
+      justify-content:center; aspect-ratio:1;
+      font-family:serif;
+      font-size:clamp(22px,6vw,34px);
+      line-height:1;
+    }
+    .yc-light { background:#e8dfc9; color:#151923; }
+    .yc-dark { background:#77917e; color:#151923; }
+    #yc-status { color:#aebbd0; font-size:11px; min-height:16px; }
+    #yc-depth-wrap {
+      background:#0f131a; border:1px solid #303a49;
+      border-radius:8px; padding:9px;
+    }
+    #yc-depth { width:100%; accent-color:#8eb49a; cursor:pointer; }
+    #yc-depth-value {
+      float:right; color:#e8edf5; font-weight:700;
+    }
+    #yc-depth-note {
+      color:#91a0b4; font-size:10px; margin-top:4px;
+    }
+    #yc-moves {
+      max-height:88px; overflow:auto;
+      background:#0f131a; border:1px solid #303a49;
+      border-radius:8px; padding:7px;
+      color:#c6d1df; font:11px/1.5 monospace;
+      overflow-wrap:anywhere;
+    }
+    #yorchess-root.yc-collapsed #yorchess-panel { width:auto; }
+    #yorchess-root.yc-collapsed #yorchess-body,
+    #yorchess-root.yc-collapsed #yorchess-sub { display:none; }
+    @media(max-width:520px) {
+      #yorchess-root { right:8px; bottom:8px; }
+    }
+  `;
+
+  document.documentElement.appendChild(style);
+
+  const root = document.createElement('div');
+  root.id = 'yorchess-root';
+
+  root.innerHTML = `
+    <section id="yorchess-panel">
+      <header id="yorchess-head">
+        <div>
+          <div id="yorchess-brand">♟ YorChess Assistant</div>
+          <div id="yorchess-sub">Study prototype · v0.2.0</div>
+        </div>
+        <button class="yc-iconbtn" id="yc-collapse">—</button>
+      </header>
+
+      <div id="yorchess-body">
+        <div id="yorchess-warning">
+          Учебный режим: не используйте помощник для подсказок
+          во время активных рейтинговых партий.
+        </div>
+
+        <div>
+          <label class="yc-label" for="yc-fen">Позиция FEN</label>
+          <textarea class="yc-input" id="yc-fen"></textarea>
+          <div class="yc-actions" style="margin-top:7px">
+            <button class="yc-btn" id="yc-load">Показать позицию</button>
+            <button class="yc-btn" id="yc-start">Начальная позиция</button>
+            <button class="yc-btn" id="yc-flip">Перевернуть</button>
+          </div>
+        </div>
+
+        <div id="yc-board"></div>
+        <div id="yc-status">Введите FEN или загрузите начальную позицию.</div>
+
+        <div id="yc-depth-wrap">
+          <label class="yc-label" for="yc-depth">
+            Желаемая точность анализа
+            <span id="yc-depth-value">12</span>
+          </label>
+          <input id="yc-depth" type="range"
+            min="1" max="30" step="1" value="12" />
+          <div id="yc-depth-note">
+            Уровень 1–30. Настройка будущей глубины анализа
+            Stockfish. Сам движок пока не подключён.
+          </div>
+        </div>
+
+        <div>
+          <label class="yc-label" for="yc-pgn">PGN партии</label>
+          <textarea class="yc-input" id="yc-pgn"
+            placeholder="Вставьте сюда PGN..."></textarea>
+          <div class="yc-actions" style="margin-top:7px">
+            <button class="yc-btn" id="yc-parse">Извлечь ходы</button>
+            <button class="yc-btn" id="yc-clear">Очистить</button>
+          </div>
+          <div id="yc-moves">Ходы появятся здесь.</div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  document.body.appendChild(root);
+
+  const $ = id => root.querySelector('#' + id);
+  const fenInput = $('yc-fen');
+  const board = $('yc-board');
+  const status = $('yc-status');
+  const depthInput = $('yc-depth');
+  const depthValue = $('yc-depth-value');
+
+  let flipped = false;
+  let analysisDepth = 12;
+
+  function setAnalysisDepth(value) {
+    analysisDepth = Math.max(1, Math.min(30, Number(value) || 12));
+    depthInput.value = String(analysisDepth);
+    depthValue.textContent = String(analysisDepth);
+
+    try {
+      const previous = JSON.parse(
+        localStorage.getItem(STORAGE_KEY) || '{}'
+      );
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        ...previous,
+        fen:fenInput.value || START_FEN,
+        flipped,
+        analysisDepth
+      }));
+    } catch (_) {}
+  }
+
+  depthInput.addEventListener('input', () => {
+    setAnalysisDepth(depthInput.value);
+  });
+
+  function parseFen(fen) {
+    const fields = fen.trim().split(/\s+/);
+    const ranks = fields[0].split('/');
+
+    if (ranks.length !== 8) {
+      throw new Error('В FEN должно быть 8 рядов');
+    }
+
+    const squares = [];
+
+    for (const rank of ranks) {
+      const row = [];
+
+      for (const ch of rank) {
+        if (/[1-8]/.test(ch)) {
+          for (let i=0; i<Number(ch); i++) row.push('');
+        } else if (PIECES[ch]) {
+          row.push(ch);
+        } else {
+          throw new Error('Некорректный символ: ' + ch);
+        }
+      }
+
+      if (row.length !== 8) {
+        throw new Error('В каждом ряду должно быть 8 клеток');
+      }
+
+      squares.push(row);
+    }
+
+    return squares;
+  }
+
+  function render(fen) {
+    const squares = parseFen(fen);
+    board.replaceChildren();
+
+    for (let r=0; r<8; r++) {
+      for (let c=0; c<8; c++) {
+        const row = flipped ? 7-r : r;
+        const col = flipped ? 7-c : c;
+        const piece = squares[row][col];
+
+        const cell = document.createElement('div');
+        cell.className = 'yc-square ' +
+          ((row+col)%2===0 ? 'yc-light' : 'yc-dark');
+
+        if (piece) cell.textContent = PIECES[piece];
+        board.appendChild(cell);
+      }
+    }
+
+    const turn = fen.trim().split(/\s+/)[1];
+
+    status.textContent = 'Позиция загружена' +
+      (turn==='w' ? ' · ход белых' :
+       turn==='b' ? ' · ход чёрных' : '');
+  }
+
+  function loadFen(fen) {
+    try {
+      render(fen);
+      fenInput.value = fen.trim();
+
+      const previous = JSON.parse(
+        localStorage.getItem(STORAGE_KEY) || '{}'
+      );
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        ...previous,
+        fen:fen.trim(),
+        flipped,
+        analysisDepth
+      }));
+    } catch (error) {
+      status.textContent = 'Ошибка: ' + error.message;
+    }
+  }
+
+  function extractPgnMoves(pgn) {
+    const clean = pgn
+      .replace(/\{[^}]*\}/gs, ' ')
+      .replace(/;[^\n]*/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/^\s*\[[^\]]*\]\s*$/gm, ' ');
+
+    return clean
+      .replace(/\$\d+/g, ' ')
+      .replace(/\d+\.(\.\.)?/g, ' ')
+      .split(/\s+/)
+      .filter(token =>
+        token && !/^(1-0|0-1|1\/2-1\/2|\*)$/.test(token)
+      )
+      .join('  ');
+  }
+
+  $('yc-load').addEventListener('click', () => {
+    loadFen(fenInput.value);
+  });
+
+  $('yc-start').addEventListener('click', () => {
+    loadFen(START_FEN);
+  });
+
+  $('yc-flip').addEventListener('click', () => {
+    flipped = !flipped;
+    try {
+      render(fenInput.value || START_FEN);
+    } catch (_) {
+      status.textContent = 'Сначала загрузите корректный FEN.';
+    }
+  });
+
+  $('yc-parse').addEventListener('click', () => {
+    const moves = extractPgnMoves($('yc-pgn').value);
+    $('yc-moves').textContent =
+      moves || 'Не удалось найти ходы в PGN.';
+  });
+
+  $('yc-clear').addEventListener('click', () => {
+    $('yc-pgn').value = '';
+    $('yc-moves').textContent = 'Ходы появятся здесь.';
+  });
+
+  $('yc-collapse').addEventListener('click', () => {
+    root.classList.toggle('yc-collapsed');
+    $('yc-collapse').textContent =
+      root.classList.contains('yc-collapsed') ? '+' : '—';
+  });
+
+  const header = $('yorchess-head');
+  let drag = null;
+
+  header.addEventListener('pointerdown', event => {
+    if (event.target.closest('button')) return;
+    const rect = root.getBoundingClientRect();
+
+    drag = {
+      x:event.clientX,
+      y:event.clientY,
+      left:rect.left,
+      top:rect.top
+    };
+
+    header.setPointerCapture(event.pointerId);
+  });
+
+  header.addEventListener('pointermove', event => {
+    if (!drag) return;
+
+    root.style.left =
+      Math.max(0, drag.left + event.clientX - drag.x) + 'px';
+    root.style.top =
+      Math.max(0, drag.top + event.clientY - drag.y) + 'px';
+
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+  });
+
+  header.addEventListener('pointerup', () => { drag = null; });
+  header.addEventListener('pointercancel', () => { drag = null; });
+
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem(STORAGE_KEY) || 'null'
+    );
+
+    flipped = !!(saved && saved.flipped);
+
+    setAnalysisDepth(
+      saved && saved.analysisDepth ? saved.analysisDepth : 12
+    );
+
+    loadFen(saved && saved.fen ? saved.fen : START_FEN);
+  } catch (_) {
+    loadFen(START_FEN);
+  }
+})();
